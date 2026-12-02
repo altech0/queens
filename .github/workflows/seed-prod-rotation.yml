@@ -1,6 +1,7 @@
 name: Seed Prod Rotation
 
-# Daily top-up of production, rotating through each puzzle type.
+# Manual top-up of production, rotating through each puzzle type.
+# No longer scheduled — see the `on:` block below.
 #
 # The target database is hardcoded to prod and never taken from an input.
 # seed-puzzles.yml resolves `inputs.env || 'prod'`, which is fine for a manual
@@ -15,8 +16,12 @@ name: Seed Prod Rotation
 # available via workflow_dispatch.
 
 on:
-  schedule:
-    - cron: '0 2 * * *'  # 02:00 UTC daily, an hour before the dev rotation
+  # Scheduled runs removed 2026-12-02 — the prod library is deep enough
+  # (~263k puzzles; Winding alone holds 220k) that a nightly run inserted
+  # almost nothing but duplicates. Seed manually via workflow_dispatch when a
+  # combo needs topping up. Note Tangled 8x8 sits at 4 boards and 5x5/6x6
+  # Original are effectively exhausted (14 and 90), so those are the combos
+  # worth a manual run.
   workflow_dispatch:
     inputs:
       combo:
