@@ -1,6 +1,7 @@
 name: Seed Dev Engines
 
-# Nightly top-up of the new puzzle styles (Winding, Tangled) on the dev database.
+# Manual top-up of the new puzzle styles (Winding, Tangled) on the dev database.
+# No longer scheduled — see the `on:` block below.
 #
 # Deliberately separate from seed-puzzles.yml rather than a schedule added to it:
 # that workflow defaults to `prod` and a scheduled run passes no inputs, so
@@ -14,8 +15,8 @@ name: Seed Dev Engines
 # second against Winding's fifty.
 
 on:
-  schedule:
-    - cron: '0 3 * * *'  # 03:00 UTC daily
+  # Scheduled runs removed 2026-12-02, alongside the prod rotation. Seed
+  # manually via workflow_dispatch when a dev combo needs topping up.
   workflow_dispatch:
     inputs:
       combo:
