@@ -100,9 +100,15 @@ teachable-only and full modes; run it after any change to the technique logic.
 
 Build and run via Xcode — no CLI build commands. Tests run via Xcode's test navigator or `xcodebuild`.
 
-**Config setup required**: Copy `app/queens/Config.plist.template` to `app/queens/Config.plist` and set `PUZZLE_API_URL`. This file is gitignored. The app reads it via `Configuration.swift`, which checks Info.plist first, then `Config.plist`.
+**No configuration or network**: the app ships its puzzles and never calls the API. There is no `Config.plist`, no auth token and no registration.
 
-**API token**: On first launch, `AuthManager` auto-registers and stores the token in Keychain. Token is sent as `X-API-Token` header on all requests.
+**Bundled puzzle library**: `app/queens/Resources/puzzles.csv.gz` (~5,900 puzzles, 220 KB) is read by `BundledPuzzles.swift`, which serves random puzzles by style/size/difficulty and resolves a code to its board. Regenerate it with:
+
+```bash
+cd api && npx tsx scripts/buildPuzzleBundle.ts   # add --dry-run to see counts only
+```
+
+Codes come from the generator database unchanged, so a `queens://puzzle/<code>` link opens the same board on every install of the same build. A code outside the bundle shows "Puzzle not found", so **re-run the bundle script rather than hand-editing the asset**, and keep the shipped library stable within a release.
 
 ---
 
@@ -118,7 +124,7 @@ The iOS app uses a different internal model:
 - `regions: [[Int]]` — same grid format
 - `solution: Set<GridPosition>` — set of `{row, column}` positions
 
-`PuzzleAPIResponse.toPuzzle()` in `PuzzleFetcher.swift` converts the API format to the iOS internal format, handling both legacy v1 (`[Int]` flat array, 1 star/row) and current v2 (`[[Int]]` nested array) solution formats.
+`BundledPuzzles.decode()` converts the bundled rows to the iOS format. The bundle stores `regions` as one base-36 digit per cell and `solution` as one digit per star (`stars` digits per row), which is ~3× smaller than nested JSON and avoids `JSONDecoder` on ~6,000 nested arrays at launch.
 
 ### Puzzle generation pipeline (API)
 
@@ -135,9 +141,9 @@ There is also an older v1 generator in `api/src/generator/` (union-find approach
 
 ### Authentication flow
 
-Both web and iOS use anonymous token auth:
+Web only — the iOS app ships its puzzles and makes no requests:
 - On first use, `POST /auth/register` with a random nickname → returns `api_token`
-- Token stored in Keychain (iOS) or localStorage (web) as `queens_token`
+- Token stored in localStorage as `queens_token`
 - All puzzle requests send `X-API-Token: <token>` header
 - A 401 response clears the stored token and triggers re-registration
 

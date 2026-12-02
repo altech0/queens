@@ -2,9 +2,9 @@
 //  PuzzleCatalogue.swift
 //  queens
 //
-//  What puzzle styles the API has, and which sizes and difficulties actually
-//  exist for each. Drives the style and size pickers so a new generator needs no
-//  app release.
+//  What puzzle styles ship in the app, and which sizes and difficulties exist
+//  for each. Drives the style and size pickers, built from the bundled puzzle
+//  library rather than fetched, so the pickers only ever offer playable combos.
 //
 
 import Foundation
@@ -51,146 +51,66 @@ struct PuzzleCatalogue: Codable, Hashable {
     func style(withEngine engine: String) -> CatalogueStyle? {
         styles.first { $0.engine == engine }
     }
-
-    /// What the app offers when `/catalogue` is unavailable — an older API that
-    /// has no such endpoint, or a network failure. Mirrors the pre-engines app:
-    /// Original only, with the sizes and difficulties it used to hardcode.
-    ///
-    /// Counts are unknown here, so `count` is 1 purely to mark the combo as
-    /// present; nothing displays it.
-    static var fallback: PuzzleCatalogue {
-        let sizes = PuzzleConfig.sizeOptions.map { size in
-            CatalogueSize(
-                size: size,
-                stars: PuzzleConfig.starsForSize(size),
-                count: 1,
-                difficulties: Dictionary(
-                    uniqueKeysWithValues: PuzzleConfig.validDifficulties(for: size).map { ($0, 1) }
-                )
-            )
-        }
-        return PuzzleCatalogue(styles: [
-            CatalogueStyle(
-                engine: PuzzleConfig.defaultEngine,
-                name: "Original",
-                description: "Balanced regions that grow evenly from the centre out.",
-                sizes: sizes
-            )
-        ])
-    }
 }
 
-// MARK: - Fetching
+// MARK: - Store
 
-enum PuzzleCatalogueError: LocalizedError {
-    case invalidURL
-    case httpError(Int)
-    case decodingError(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidURL:            return "Invalid catalogue URL"
-        case .httpError(let code):   return "Catalogue request failed (\(code))"
-        case .decodingError(let msg): return "Could not read catalogue: \(msg)"
-        }
-    }
-}
-
-/// Loads the catalogue, caches the last good response, and falls back to
-/// Original-only when the endpoint is unavailable.
+/// Builds the catalogue from the puzzle library shipped in the app bundle.
+///
+/// Was a `/catalogue` fetch with a UserDefaults cache and an Original-only
+/// fallback. Now the library is local and complete, so there is nothing to
+/// fetch, nothing to cache and no degraded state: what ships is what plays.
 @Observable
 final class PuzzleCatalogueStore {
     private static let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.app.queens",
         category: "PuzzleCatalogue"
     )
-    private static let cacheKey = "puzzleCatalogue"
 
-    /// Always usable: the last good response, else the cached one, else fallback.
+    /// Display names and blurbs for the shipped engines. These lived in the API
+    /// registry while the catalogue came over the wire; with puzzles bundled,
+    /// adding a style means a release anyway, so they live here.
+    private static let styleInfo: [(engine: String, name: String, description: String)] = [
+        ("voronoi-v2",      "Original", "Balanced regions that grow evenly from the centre out."),
+        ("snake-v1",        "Winding",  "Long, twisting regions with narrow corridors."),
+        ("snake-harden-v1", "Tangled",  "Winding regions, tuned to need the trickiest deductions."),
+    ]
+
     private(set) var catalogue: PuzzleCatalogue
-    /// True while a refresh is in flight, for the setup view's loading state.
-    private(set) var isLoading = false
-    /// True when showing the fallback rather than a real response.
-    private(set) var isFallback: Bool
+
+    /// Kept so the setup view's loading state compiles unchanged; building the
+    /// catalogue from the bundle is synchronous, so it is never true.
+    let isLoading = false
+    /// Kept for the same reason. There is no degraded catalogue any more.
+    let isFallback = false
 
     init() {
-        if let cached = Self.loadCached() {
-            catalogue = cached
-            isFallback = false
-            Self.logger.info("📦 Loaded cached catalogue: \(cached.styles.count) styles")
-        } else {
-            catalogue = .fallback
-            isFallback = true
-            Self.logger.info("ℹ️ No cached catalogue — using Original-only fallback")
-        }
+        catalogue = Self.build()
+        Self.logger.info("📦 Catalogue from bundle: \(self.catalogue.styles.count) styles")
     }
 
-    /// Refreshes from the API. Never throws: on failure the existing catalogue
-    /// (cached or fallback) stays in place, so the pickers always have something.
+    /// No-op: the catalogue cannot change without a new build. Retained so the
+    /// views' `.task { await refresh() }` call sites need no edit.
     @MainActor
-    func refresh() async {
-        isLoading = true
-        defer { isLoading = false }
+    func refresh() async {}
 
-        do {
-            let fetched = try await Self.fetch()
-            guard !fetched.isEmpty else {
-                Self.logger.warning("⚠️ Catalogue came back empty — keeping current")
-                return
-            }
-            catalogue = fetched
-            isFallback = false
-            Self.cache(fetched)
-            Self.logger.info("✅ Catalogue refreshed: \(fetched.styles.map(\.engine).joined(separator: ", "))")
-        } catch {
-            // Expected against an API without /catalogue (e.g. prod before the
-            // engines release), so this is not an error state for the user.
-            Self.logger.warning("⚠️ Catalogue refresh failed (\(error.localizedDescription)) — keeping current")
+    private static func build() -> PuzzleCatalogue {
+        let combos = BundledPuzzles.shared.catalogue()
+
+        // Registry order, and only styles the bundle actually holds puzzles for,
+        // so the picker can never offer a style with nothing behind it.
+        let styles: [CatalogueStyle] = styleInfo.compactMap { info in
+            let sizes = combos
+                .filter { $0.engine == info.engine }
+                .map { CatalogueSize(size: $0.size, stars: $0.stars, count: $0.count, difficulties: $0.difficulties) }
+            guard !sizes.isEmpty else { return nil }
+            return CatalogueStyle(
+                engine: info.engine,
+                name: info.name,
+                description: info.description,
+                sizes: sizes.sorted { $0.size < $1.size }
+            )
         }
-    }
-
-    private static func fetch() async throws -> PuzzleCatalogue {
-        let urlString = try Configuration.catalogueAPIURL
-        let apiToken = try KeychainHelper.load(forKey: KeychainHelper.apiTokenKey)
-
-        guard let url = URL(string: urlString) else { throw PuzzleCatalogueError.invalidURL }
-
-        var request = URLRequest(url: url)
-        request.setValue(apiToken, forHTTPHeaderField: "X-API-Token")
-        request.httpMethod = "GET"
-        request.timeoutInterval = 15
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw PuzzleCatalogueError.httpError(http.statusCode)
-        }
-
-        do {
-            return try JSONDecoder().decode(PuzzleCatalogue.self, from: data)
-        } catch {
-            throw PuzzleCatalogueError.decodingError(error.localizedDescription)
-        }
-    }
-
-    // MARK: Cache
-
-    private static func loadCached() -> PuzzleCatalogue? {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey) else { return nil }
-        do {
-            return try JSONDecoder().decode(PuzzleCatalogue.self, from: data)
-        } catch {
-            // A shape change makes the old cache unreadable; drop it silently.
-            logger.warning("⚠️ Could not decode cached catalogue: \(error.localizedDescription)")
-            UserDefaults.standard.removeObject(forKey: cacheKey)
-            return nil
-        }
-    }
-
-    private static func cache(_ catalogue: PuzzleCatalogue) {
-        do {
-            UserDefaults.standard.set(try JSONEncoder().encode(catalogue), forKey: cacheKey)
-        } catch {
-            logger.warning("⚠️ Could not cache catalogue: \(error.localizedDescription)")
-        }
+        return PuzzleCatalogue(styles: styles)
     }
 }

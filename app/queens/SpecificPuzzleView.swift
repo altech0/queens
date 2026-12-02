@@ -118,7 +118,7 @@ struct SpecificPuzzleView: View {
             .navigationBarHidden(true)
             .navigationDestination(isPresented: $navigateToGame) {
                 if let puzzle = loadedPuzzle {
-                    GameView(puzzle: puzzle, puzzleID: puzzleCode)
+                    GameView(puzzle: puzzle)
                 }
             }
             .onAppear {
@@ -127,34 +127,26 @@ struct SpecificPuzzleView: View {
         }
     }
     
+    /// Resolves a code against the bundled library. Everyone on a given build
+    /// ships the same puzzles, so a code shared from another install opens the
+    /// same board here — with no network involved.
     private func loadPuzzle() async {
         guard !puzzleCode.isEmpty else { return }
-        
-        logger.info("🎯 Loading specific puzzle: \(puzzleCode)")
+
+        logger.info("🎯 Looking up puzzle \(puzzleCode)")
         isLoading = true
         errorMessage = nil
-        
-        do {
-            let puzzle = try await PuzzleFetcher.fetchSpecificPuzzle(code: puzzleCode)
-            logger.info("✅ Puzzle loaded successfully")
-            
+
+        if let puzzle = BundledPuzzles.shared.puzzle(code: puzzleCode) {
+            logger.info("✅ Puzzle found")
             loadedPuzzle = puzzle
             navigateToGame = true
-            
-        } catch let error as PuzzleFetchError {
-            logger.error("❌ Error loading puzzle: \(error.localizedDescription)")
-            
-            if case .httpError(let statusCode) = error, statusCode == 404 {
-                errorMessage = "Puzzle not found"
-            } else {
-                errorMessage = error.errorDescription ?? "Failed to load puzzle"
-            }
-            
-        } catch {
-            logger.error("❌ Unexpected error: \(error.localizedDescription)")
-            errorMessage = "Failed to load puzzle"
+        } else {
+            // Either a typo, or a code from a build with a different library.
+            logger.info("❌ Puzzle \(puzzleCode) not in library")
+            errorMessage = "Puzzle not found"
         }
-        
+
         isLoading = false
     }
 }

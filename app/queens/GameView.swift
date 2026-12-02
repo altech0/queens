@@ -39,8 +39,10 @@ enum CellState: Equatable {
 struct GameView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
-    @Environment(PuzzleCache.self) private var cache
     @Environment(PuzzleCatalogueStore.self) private var catalogueStore
+
+    /// The bundled puzzle library — the app's only source of puzzles.
+    private var library: BundledPuzzles { .shared }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     
@@ -74,8 +76,6 @@ struct GameView: View {
     @State private var regionColors: [Int: Color] = [:]
     
     // Save to cache support
-    @State private var showSaveMessage = false
-    @State private var saveMessage = ""
     
     // Completion hint support
     @State private var showCompletionHint = false
@@ -139,9 +139,9 @@ struct GameView: View {
     // iPad sidebar position
     @State private var sidebarOnLeft = false
     
-    // Offline mode support
+    /// Set when opened on a specific board (a shared code) rather than a random
+    /// one, which also suppresses the "New Puzzle" action.
     private let providedPuzzle: StarBattlePuzzle?
-    private let puzzleID: String?
     @State private var deepLinkCode: String?
 
     // Puzzle generation parameters
@@ -156,7 +156,6 @@ struct GameView: View {
     /// Initialize GameView for online mode (fetches puzzle from API)
     init() {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = nil
         self.puzzleSize = 6
         self.starsPerUnit = 1
@@ -168,7 +167,6 @@ struct GameView: View {
     /// Initialize GameView with custom puzzle parameters
     init(puzzleSize: Int, starsPerUnit: Int, difficulties: Set<String> = [], engine: String? = nil) {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = nil
         self.puzzleSize = puzzleSize
         self.starsPerUnit = starsPerUnit
@@ -178,9 +176,8 @@ struct GameView: View {
     }
 
     /// Initialize GameView for offline/specific puzzle mode (uses provided puzzle)
-    init(puzzle: StarBattlePuzzle, puzzleID: String, onDismiss: (() -> Void)? = nil) {
+    init(puzzle: StarBattlePuzzle, onDismiss: (() -> Void)? = nil) {
         self.providedPuzzle = puzzle
-        self.puzzleID = puzzleID
         self.deepLinkCode = nil
         self.puzzleSize = puzzle.size
         self.starsPerUnit = puzzle.starsPerRegion
@@ -192,7 +189,6 @@ struct GameView: View {
     /// Initialize GameView for deep link (fetches puzzle by code, shows loading inline)
     init(deepLinkCode: String) {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = deepLinkCode
         self.puzzleSize = 6
         self.starsPerUnit = 1
@@ -267,26 +263,6 @@ struct GameView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .overlay(alignment: .top) {
-            // Save message toast
-            if showSaveMessage {
-                VStack {
-                    Text(saveMessage)
-                        .font(.system(size: 15, weight: .medium, design: .rounded))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(AppColors.primary(colorScheme))
-                                .shadow(color: Color.black.opacity(0.2), radius: 8, x: 0, y: 4)
-                        )
-                        .padding(.top, 60)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showSaveMessage)
-            }
-        }
         .overlay(alignment: .top) {
             // Progress toast — shown when check is tapped and everything so far is correct
             if showProgressToast {
@@ -546,27 +522,6 @@ struct GameView: View {
                         
                         VStack(spacing: 10) {
                             Button(action: {
-                                savePuzzleToCache()
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: 18))
-                                    Text("Save to Cache")
-                                        .font(.system(size: 16, weight: .medium, design: .rounded))
-                                    Spacer()
-                                }
-                                .foregroundColor(AppColors.primary(colorScheme))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .fill(AppColors.surface(colorScheme))
-                                )
-                            }
-                            .disabled(isCompleted)
-                            .opacity(isCompleted ? 0.4 : 1.0)
-
-                            Button(action: {
                                 checkSolution()
                             }) {
                                 HStack(spacing: 8) {
@@ -600,7 +555,7 @@ struct GameView: View {
                         
                         VStack(spacing: 10) {
                             // New Puzzle Button - Only show for online mode
-                            if puzzleID == nil {
+                            if providedPuzzle == nil {
                                 Button(action: {
                                     Task {
                                         await loadPuzzle()
@@ -956,7 +911,7 @@ struct GameView: View {
             // Action buttons section
             VStack(spacing: 12) {
                 // New Puzzle Button (primary action) - Only show for online mode
-                if puzzleID == nil {
+                if providedPuzzle == nil {
                     Button(action: {
                         Task {
                             await loadPuzzle()
@@ -1074,13 +1029,6 @@ struct GameView: View {
                     .disabled(isCompleted)
                     .opacity(isCompleted ? 0.4 : 1.0)
                     Divider().padding(.horizontal, 12)
-                    menuRow(icon: "plus", label: "Save Offline") {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { menuOpen = false }
-                        savePuzzleToCache()
-                    }
-                    .disabled(isCompleted)
-                    .opacity(isCompleted ? 0.4 : 1.0)
-                    Divider().padding(.horizontal, 12)
                     menuRow(icon: "square.and.arrow.up", label: "Share") {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { menuOpen = false }
                         let text = generatePuzzleShareText(puzzle: puzzle)
@@ -1130,72 +1078,50 @@ struct GameView: View {
             return
         }
 
-        // If we have a deep link code, fetch that specific puzzle
+        // A deep-linked code resolves against the bundled library, so a shared
+        // link opens the same board on every install of this build.
         if let code = deepLinkCode {
             deepLinkCode = nil
-            logger.info("🎮 GameView: Fetching deep link puzzle \(code)")
-            do {
-                let loadedPuzzle = try await PuzzleFetcher.fetchPuzzleByCode(code)
-                self.puzzle = loadedPuzzle
-                regionColors = RegionColorPalette.assignColors(for: loadedPuzzle, enhancedContrast: settings.enhancedContrastMode, scheme: colorScheme)
-                isLoading = false
-                startTimer()
-            } catch {
+            logger.info("🎮 GameView: Opening deep link puzzle \(code)")
+            if let loadedPuzzle = library.puzzle(code: code) {
+                show(loadedPuzzle)
+            } else {
                 loadingError = "Couldn't find puzzle #\(code)"
                 isLoading = false
             }
             return
         }
 
-        // Otherwise, fetch from API (online mode)
-        do {
-            logger.debug("🎮 GameView: Calling PuzzleFetcher...")
-            // Pass the current puzzle's code so "New Game" does not hand back the
-            // board just played, which a small pool otherwise does often.
-            let loadedPuzzle = try await PuzzleFetcher.fetchPuzzle(size: puzzleSize, starsPerUnit: starsPerUnit, difficulties: difficulties, engine: engine, avoidCode: puzzle?.code)
-            
-            logger.info("🎮 GameView: Puzzle loaded successfully")
-            self.puzzle = loadedPuzzle
-            // Generate and cache region colors
-            regionColors = RegionColorPalette.assignColors(for: loadedPuzzle, enhancedContrast: settings.enhancedContrastMode, scheme: colorScheme)
+        // Otherwise pick one from the bundle. `randomPuzzle` prefers boards not
+        // played yet, which also covers what `avoidCode` used to: the puzzle
+        // just finished is in the played set, so it will not come straight back.
+        if let loadedPuzzle = library.randomPuzzle(
+            engine: engine,
+            size: puzzleSize,
+            stars: starsPerUnit,
+            difficulties: difficulties
+        ) {
+            logger.info("🎮 GameView: Puzzle \(loadedPuzzle.code ?? "?") loaded from bundle")
+            show(loadedPuzzle)
+        } else {
+            // Only reachable if the bundle is missing or damaged, since the
+            // pickers are built from the same library.
+            logger.error("🎮 GameView: No bundled puzzle for size \(puzzleSize) stars \(starsPerUnit) engine \(engine ?? "any")")
+            loadingError = library.loadError ?? "No puzzles available for this combination"
             isLoading = false
-            startTimer()
-            
-        } catch PuzzleFetchError.unauthenticated {
-            logger.info("🎮 GameView: Unauthenticated — waiting for re-registration then retrying")
-            try? await Task.sleep(for: .seconds(2))
-            await loadPuzzle()
-            return
+        }
+    }
 
-        } catch let error as PuzzleFetchError {
-            logger.error("🎮 GameView: PuzzleFetchError - \(error.localizedDescription)")
-            loadingError = error.errorDescription ?? "Unknown error"
-            
-        } catch let error as Configuration.Error {
-            logger.error("🎮 GameView: Configuration error - \(String(describing: error))")
-            
-            switch error {
-            case .missingKey:
-                loadingError = "Configuration error: Missing API key in Config.plist"
-            case .invalidValue:
-                loadingError = "Configuration error: Invalid value in Config.plist"
-            case .configFileNotFound:
-                loadingError = "Configuration error: Config.plist not found. Please add it to your project."
-            case .configFileInvalid:
-                loadingError = "Configuration error: Config.plist is invalid or corrupted"
-            }
-            
-        } catch {
-            logger.error("🎮 GameView: Unexpected error - \(error.localizedDescription)")
-            loadingError = "Sorry, can't fetch a puzzle right now"
-        }
-        
-        // Always set isLoading to false when we have an error
-        if loadingError != nil {
-            isLoading = false
-        }
-        
-        logger.info("🎮 GameView: Load puzzle completed with status: \(self.puzzle != nil ? "success" : "failed")")
+    /// Shared tail of both load paths: adopt the puzzle and start playing.
+    private func show(_ loadedPuzzle: StarBattlePuzzle) {
+        puzzle = loadedPuzzle
+        regionColors = RegionColorPalette.assignColors(
+            for: loadedPuzzle,
+            enhancedContrast: settings.enhancedContrastMode,
+            scheme: colorScheme
+        )
+        isLoading = false
+        startTimer()
     }
     
     private func resetGame() {
@@ -1551,53 +1477,6 @@ struct GameView: View {
         return "Try puzzle #\(code) on Queens! https://queens.knittedmice.com/puzzle?code=\(code)"
     }
     
-    /// Save puzzle completion stats to cache (for offline puzzles)
-    private func savePuzzleCompletion() {
-        guard let puzzleID = puzzleID else {
-            // This is an online puzzle, no need to save stats
-            return
-        }
-        
-        logger.info("📊 Puzzle \(puzzleID) completed in \(completionTime)s")
-        
-        // Update cache directly
-        cache.updateCompletion(puzzleID: puzzleID, time: completionTime)
-    }
-    
-    private func savePuzzleToCache() {
-        guard let puzzle = puzzle else { return }
-        
-        // Check if puzzle is already in cache
-        if cache.contains(puzzle) {
-            saveMessage = "Puzzle already in cache"
-            logger.info("⚠️ Puzzle already in cache")
-        } else {
-            // Try to add puzzle to cache
-            let success = cache.add(puzzle)
-            
-            if success {
-                saveMessage = "Puzzle saved to cache"
-                logger.info("✅ Puzzle saved to cache successfully")
-            } else {
-                saveMessage = "Cache is full"
-                logger.warning("⚠️ Failed to save puzzle (cache full)")
-            }
-        }
-        
-        // Show the message
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-            showSaveMessage = true
-        }
-        
-        // Hide the message after 2 seconds
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                showSaveMessage = false
-            }
-        }
-    }
-    
     private func checkSolution() {
         guard let puzzle = puzzle, !isCompleted else { return }
         
@@ -1637,6 +1516,8 @@ struct GameView: View {
             completionTime = elapsedTime
             stopTimer()
             isCompleted = true
+            // Remember it so the next random pick offers something new.
+            BundledPuzzles.markPlayed(code: puzzle.code)
             // The burger is disabled once solved, so an open menu could not be
             // dismissed; close it. Any hint on screen is stale now too.
             menuOpen = false
@@ -1693,9 +1574,6 @@ struct GameView: View {
             menuOpen = false
             dismissHint()
 
-            // Update cache statistics if this was an offline puzzle
-            savePuzzleCompletion()
-            
             // Animate the completion
             Task {
                 // Show "Congratulations!" popping up

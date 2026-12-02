@@ -10,7 +10,6 @@ import SwiftUI
 enum NavDestination: Hashable {
     case gameSetup
     case specificPuzzle
-    case offline
     case settings
     case howToPlay
     case about
@@ -40,17 +39,6 @@ struct ContentView: View {
                     Text("Queens")
                         .font(.system(size: 48, weight: .light, design: .rounded))
                         .foregroundColor(AppColors.textPrimary(colorScheme))
-
-                    // Visible marker that this build talks to the dev API, so a
-                    // TestFlight tester (or a mis-archived build) is obvious.
-                    if Configuration.isDevAPI {
-                        Text("DEV")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.orange))
-                    }
                 }
                 
                 Spacer()
@@ -71,32 +59,13 @@ struct ContentView: View {
                             .shadow(color: AppColors.primary(colorScheme).opacity(0.3), radius: 15, x: 0, y: 8)
                     }
                     
-                    // Row with Specific Puzzle and Offline buttons
+                    // Row with the Specific Puzzle button
                     HStack(spacing: 12) {
                         // Specific Puzzle Button
                         Button(action: {
                             navPath.append(NavDestination.specificPuzzle)
                         }) {
                             Text("Specific Puzzle")
-                                .font(.system(size: 16, weight: .medium, design: .rounded))
-                                .foregroundColor(AppColors.primary(colorScheme))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .stroke(AppColors.primary(colorScheme), lineWidth: 2)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .fill(AppColors.surfaceLow(colorScheme))
-                                        )
-                                )
-                        }
-                        
-                        // Offline Button
-                        Button(action: {
-                            navPath.append(NavDestination.offline)
-                        }) {
-                            Text("Offline")
                                 .font(.system(size: 16, weight: .medium, design: .rounded))
                                 .foregroundColor(AppColors.primary(colorScheme))
                                 .frame(maxWidth: .infinity)
@@ -158,7 +127,6 @@ struct ContentView: View {
                 switch dest {
                 case .gameSetup:     GameSetupView()
                 case .specificPuzzle: SpecificPuzzleView()
-                case .offline:       OfflinePuzzlesView()
                 case .settings:      SettingsView()
                 case .howToPlay:     HowToPlayView()
                 case .about:         AboutView()
