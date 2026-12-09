@@ -60,7 +60,10 @@ struct GameSetupView: View {
             AppColors.backgroundGradient(colorScheme)
                 .ignoresSafeArea()
 
-            VStack(spacing: 40) {
+            // The header sits outside the spaced stack: inside it, the stack's
+            // 40pt spacing was added below the chevron, stranding it near the
+            // top with a gap before the title.
+            VStack(spacing: 0) {
                 // Header — hide on iPad landscape
                 if !isIPadLandscape {
                     HStack {
@@ -74,189 +77,192 @@ struct GameSetupView: View {
                     }
                     .padding(.horizontal, 20)
                     .padding(.top, 10)
+                    .padding(.bottom, 12)
                 }
 
-                Text("New Game")
-                    .font(.system(size: 36, weight: .light, design: .rounded))
-                    .foregroundColor(AppColors.textPrimary(colorScheme))
-                    .padding(.top, isIPadLandscape ? 20 : 0)
+                VStack(spacing: 40) {
+                    Text("New Game")
+                        .font(.system(size: 36, weight: .light, design: .rounded))
+                        .foregroundColor(AppColors.textPrimary(colorScheme))
+                        .padding(.top, isIPadLandscape ? 20 : 0)
 
-                VStack(spacing: 32) {
-                    // Stars Per Region selector
-                    VStack(spacing: 12) {
-                        Text("Stars Per Region")
-                            .font(.system(size: 18, weight: .medium, design: .rounded))
-                            .foregroundColor(AppColors.textPrimary(colorScheme))
-                            .frame(maxWidth: .infinity, alignment: .center)
-
-                        HStack(spacing: 16) {
-                            ForEach(starOptions, id: \.self) { stars in
-                                let isAvailable = availableStarOptions.contains(stars)
-                                Button(action: {
-                                    if isAvailable { selectedStars = stars }
-                                }) {
-                                    Text("\(stars) Star\(stars > 1 ? "s" : "")")
-                                        .font(.system(size: 18, weight: .medium, design: .rounded))
-                                        .foregroundColor(isAvailable ? (selectedStars == stars ? .white : AppColors.primary(colorScheme)) : AppColors.textDisabled(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 14)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .fill(selectedStars == stars && isAvailable
-                                                    ? AppColors.primaryGradient(colorScheme)
-                                                    : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing)
-                                                )
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .stroke(selectedStars == stars ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
-                                        )
-                                        .opacity(isAvailable ? 1.0 : 0.5)
-                                }
-                                .disabled(!isAvailable)
-                            }
-                        }
-                        .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
-                    }
-
-                    // Style selector — hidden entirely when only Original exists,
-                    // so the pre-styles app looks unchanged.
-                    if styles.count > 1 {
+                    VStack(spacing: 32) {
+                        // Stars Per Region selector
                         VStack(spacing: 12) {
-                            Text("Style")
+                            Text("Stars Per Region")
                                 .font(.system(size: 18, weight: .medium, design: .rounded))
                                 .foregroundColor(AppColors.textPrimary(colorScheme))
                                 .frame(maxWidth: .infinity, alignment: .center)
 
-                            HStack(spacing: 10) {
-                                ForEach(styles) { style in
-                                    Button(action: { selectStyle(style) }) {
-                                        Text(style.name)
-                                            .font(.system(size: 15, weight: .medium, design: .rounded))
-                                            .foregroundColor(selectedEngine == style.engine ? .white : AppColors.primary(colorScheme))
+                            HStack(spacing: 16) {
+                                ForEach(starOptions, id: \.self) { stars in
+                                    let isAvailable = availableStarOptions.contains(stars)
+                                    Button(action: {
+                                        if isAvailable { selectedStars = stars }
+                                    }) {
+                                        Text("\(stars) Star\(stars > 1 ? "s" : "")")
+                                            .font(.system(size: 18, weight: .medium, design: .rounded))
+                                            .foregroundColor(isAvailable ? (selectedStars == stars ? .white : AppColors.primary(colorScheme)) : AppColors.textDisabled(colorScheme))
                                             .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 12)
+                                            .padding(.vertical, 14)
                                             .background(
                                                 RoundedRectangle(cornerRadius: 12)
-                                                    .fill(selectedEngine == style.engine
+                                                    .fill(selectedStars == stars && isAvailable
                                                         ? AppColors.primaryGradient(colorScheme)
                                                         : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing)
                                                     )
                                             )
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 12)
-                                                    .stroke(selectedEngine == style.engine ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
+                                                    .stroke(selectedStars == stars ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
+                                            )
+                                            .opacity(isAvailable ? 1.0 : 0.5)
+                                    }
+                                    .disabled(!isAvailable)
+                                }
+                            }
+                            .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
+                        }
+
+                        // Style selector — hidden entirely when only Original exists,
+                        // so the pre-styles app looks unchanged.
+                        if styles.count > 1 {
+                            VStack(spacing: 12) {
+                                Text("Style")
+                                    .font(.system(size: 18, weight: .medium, design: .rounded))
+                                    .foregroundColor(AppColors.textPrimary(colorScheme))
+                                    .frame(maxWidth: .infinity, alignment: .center)
+
+                                HStack(spacing: 10) {
+                                    ForEach(styles) { style in
+                                        Button(action: { selectStyle(style) }) {
+                                            Text(style.name)
+                                                .font(.system(size: 15, weight: .medium, design: .rounded))
+                                                .foregroundColor(selectedEngine == style.engine ? .white : AppColors.primary(colorScheme))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 12)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 12)
+                                                        .fill(selectedEngine == style.engine
+                                                            ? AppColors.primaryGradient(colorScheme)
+                                                            : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing)
+                                                        )
+                                                )
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 12)
+                                                        .stroke(selectedEngine == style.engine ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
+                                                )
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
+
+                                if let description = currentStyle?.description {
+                                    Text(description)
+                                        .font(.system(size: 13, weight: .regular, design: .rounded))
+                                        .foregroundColor(AppColors.textSecondary(colorScheme))
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
+                                }
+                            }
+                        }
+
+                        // Grid Size selector
+                        VStack(spacing: 12) {
+                            Text("Size")
+                                .font(.system(size: 18, weight: .medium, design: .rounded))
+                                .foregroundColor(AppColors.textPrimary(colorScheme))
+                                .frame(maxWidth: .infinity, alignment: .center)
+
+                            // Wraps rather than a fixed row: the number of sizes now
+                            // depends on the chosen style.
+                            HStack(spacing: 16) {
+                                ForEach(sizeOptions, id: \.self) { size in
+                                    Button(action: {
+                                        selectedSize = size
+                                        if !availableStarOptions.contains(selectedStars) {
+                                            selectedStars = availableStarOptions.first ?? 1
+                                        }
+                                        pruneDifficulties()
+                                    }) {
+                                        Text("\(size)×\(size)")
+                                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                                            .foregroundColor(selectedSize == size ? .white : AppColors.primary(colorScheme))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 14)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 12)
+                                                    .fill(selectedSize == size
+                                                        ? AppColors.primaryGradient(colorScheme)
+                                                        : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing)
+                                                    )
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 12)
+                                                    .stroke(selectedSize == size ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
                                             )
                                     }
                                 }
                             }
                             .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
-
-                            if let description = currentStyle?.description {
-                                Text(description)
-                                    .font(.system(size: 13, weight: .regular, design: .rounded))
-                                    .foregroundColor(AppColors.textSecondary(colorScheme))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
-                            }
                         }
-                    }
 
-                    // Grid Size selector
-                    VStack(spacing: 12) {
-                        Text("Size")
-                            .font(.system(size: 18, weight: .medium, design: .rounded))
-                            .foregroundColor(AppColors.textPrimary(colorScheme))
-                            .frame(maxWidth: .infinity, alignment: .center)
+                        // Difficulty multi-select
+                        VStack(spacing: 12) {
+                            Text("Difficulty")
+                                .font(.system(size: 18, weight: .medium, design: .rounded))
+                                .foregroundColor(AppColors.textPrimary(colorScheme))
+                                .frame(maxWidth: .infinity, alignment: .center)
 
-                        // Wraps rather than a fixed row: the number of sizes now
-                        // depends on the chosen style.
-                        HStack(spacing: 16) {
-                            ForEach(sizeOptions, id: \.self) { size in
-                                Button(action: {
-                                    selectedSize = size
-                                    if !availableStarOptions.contains(selectedStars) {
-                                        selectedStars = availableStarOptions.first ?? 1
+                            HStack(spacing: 10) {
+                                ForEach(PuzzleConfig.allDifficulties, id: \.self) { diff in
+                                    let isValid = availableDifficulties.contains(diff)
+                                    let isSelected = selectedDifficulties.contains(diff)
+                                    Button(action: { toggleDifficulty(diff) }) {
+                                        Text(PuzzleConfig.difficultyDisplayName(diff))
+                                            .font(.system(size: 14, weight: .medium, design: .rounded))
+                                            .foregroundColor(!isValid ? AppColors.textDisabled(colorScheme)
+                                                             : (isSelected ? .white : AppColors.primary(colorScheme)))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 11)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10)
+                                                    .fill(isSelected && isValid
+                                                          ? AppColors.primaryGradient(colorScheme)
+                                                          : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing))
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10)
+                                                    .stroke(isSelected && isValid ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
+                                            )
+                                            .opacity(isValid ? 1.0 : 0.4)
                                     }
-                                    pruneDifficulties()
-                                }) {
-                                    Text("\(size)×\(size)")
-                                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                                        .foregroundColor(selectedSize == size ? .white : AppColors.primary(colorScheme))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 14)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .fill(selectedSize == size
-                                                    ? AppColors.primaryGradient(colorScheme)
-                                                    : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing)
-                                                )
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 12)
-                                                .stroke(selectedSize == size ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
-                                        )
+                                    .disabled(!isValid)
                                 }
                             }
+                            .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
                         }
-                        .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
                     }
+                    .padding(.horizontal, 24)
 
-                    // Difficulty multi-select
-                    VStack(spacing: 12) {
-                        Text("Difficulty")
-                            .font(.system(size: 18, weight: .medium, design: .rounded))
-                            .foregroundColor(AppColors.textPrimary(colorScheme))
-                            .frame(maxWidth: .infinity, alignment: .center)
+                    Spacer()
 
-                        HStack(spacing: 10) {
-                            ForEach(PuzzleConfig.allDifficulties, id: \.self) { diff in
-                                let isValid = availableDifficulties.contains(diff)
-                                let isSelected = selectedDifficulties.contains(diff)
-                                Button(action: { toggleDifficulty(diff) }) {
-                                    Text(PuzzleConfig.difficultyDisplayName(diff))
-                                        .font(.system(size: 14, weight: .medium, design: .rounded))
-                                        .foregroundColor(!isValid ? AppColors.textDisabled(colorScheme)
-                                                         : (isSelected ? .white : AppColors.primary(colorScheme)))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 11)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .fill(isSelected && isValid
-                                                      ? AppColors.primaryGradient(colorScheme)
-                                                      : LinearGradient(colors: [AppColors.surface(colorScheme), AppColors.surface(colorScheme)], startPoint: .leading, endPoint: .trailing))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .stroke(isSelected && isValid ? AppColors.primary(colorScheme) : Color.clear, lineWidth: 2)
-                                        )
-                                        .opacity(isValid ? 1.0 : 0.4)
-                                }
-                                .disabled(!isValid)
-                            }
-                        }
-                        .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
+                    // Start Button
+                    Button(action: { navigateToGame = true }) {
+                        Text("Start")
+                            .font(.system(size: 22, weight: .medium, design: .rounded))
+                            .foregroundColor(.white)
+                            .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
+                            .padding(.vertical, 18)
+                            .background(AppColors.primaryGradient(colorScheme))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .shadow(color: AppColors.primary(colorScheme).opacity(0.3), radius: 15, x: 0, y: 8)
                     }
+                    .padding(.horizontal, 24)
+
+                    Spacer()
+                        .frame(height: 40)
                 }
-                .padding(.horizontal, 24)
-
-                Spacer()
-
-                // Start Button
-                Button(action: { navigateToGame = true }) {
-                    Text("Start")
-                        .font(.system(size: 22, weight: .medium, design: .rounded))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: isIPadLandscape ? 500 : .infinity)
-                        .padding(.vertical, 18)
-                        .background(AppColors.primaryGradient(colorScheme))
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
-                        .shadow(color: AppColors.primary(colorScheme).opacity(0.3), radius: 15, x: 0, y: 8)
-                }
-                .padding(.horizontal, 24)
-
-                Spacer()
-                    .frame(height: 40)
             }
         }
         .navigationBarBackButtonHidden(!isIPadLandscape)

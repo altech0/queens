@@ -47,6 +47,8 @@ struct GameView: View {
     @Environment(\.colorScheme) private var colorScheme
     
     @State private var puzzle: StarBattlePuzzle?
+    /// Drives the new-puzzle board sweep; `.collapsed` while cells are away.
+    @State private var sweepPhase: NewPuzzleCellPhase.Phase = .settled
     @State private var cellStates: [GridPosition: CellState] = [:]
     @State private var isLoading = true
     @State private var loadingError: String?
@@ -386,6 +388,7 @@ struct GameView: View {
                 regionColors: regionColors,
                 singleTapMode: settings.singleTapMode,
                 hintCell: hintCell,
+                sweepPhase: sweepPhase,
                 onCellToggle: {
                     autoCheckSolution()
                 },
@@ -558,8 +561,7 @@ struct GameView: View {
                             if providedPuzzle == nil {
                                 Button(action: {
                                     Task {
-                                        await loadPuzzle()
-                                        resetGame()
+                                        await loadPuzzleAnimated()
                                     }
                                 }) {
                                     HStack(spacing: 8) {
@@ -851,6 +853,7 @@ struct GameView: View {
                     regionColors: regionColors,
                     singleTapMode: settings.singleTapMode,
                 hintCell: hintCell,
+                sweepPhase: sweepPhase,
                     onCellToggle: {
                         // Auto-check solution after each move
                         autoCheckSolution()
@@ -914,8 +917,7 @@ struct GameView: View {
                 if providedPuzzle == nil {
                     Button(action: {
                         Task {
-                            await loadPuzzle()
-                            resetGame()
+                            await loadPuzzleAnimated()
                         }
                     }) {
                         Text("New Puzzle")
@@ -1061,11 +1063,39 @@ struct GameView: View {
         }
     }
 
+    /// "New Puzzle" with the board sweep: the current cells collapse, the new
+    /// puzzle is swapped in while they are scaled to nothing, then they spring
+    /// back in the new colours.
+    ///
+    /// The puzzle is picked from the bundle synchronously, so unlike the old
+    /// fetch there is no spinner to cover — the animation *is* the transition,
+    /// and the board must stay mounted throughout for the cells to animate.
+    private func loadPuzzleAnimated() async {
+        guard puzzle != nil else {
+            // Nothing on screen yet (first load), so there is nothing to sweep.
+            await loadPuzzle()
+            resetGame()
+            return
+        }
+
+        let size = puzzle?.size ?? 8
+        sweepPhase = .collapsed
+        // Let the last cell on the diagonal finish collapsing before swapping,
+        // so no cell changes colour while it is still visible.
+        let lastOut = NewPuzzleAnimation.delay(row: size - 1, column: size - 1, size: size)
+            + NewPuzzleAnimation.outDuration
+        try? await Task.sleep(for: .seconds(lastOut))
+
+        await loadPuzzle()
+        resetGame()
+
+        sweepPhase = .settled
+    }
+
     private func loadPuzzle() async {
         logger.info("🎮 GameView: Starting puzzle load")
         isLoading = true
         loadingError = nil
-        puzzle = nil
         stopTimer()
         
         // If we have a provided puzzle (offline mode), use it directly
@@ -1108,6 +1138,9 @@ struct GameView: View {
             // pickers are built from the same library.
             logger.error("🎮 GameView: No bundled puzzle for size \(puzzleSize) stars \(starsPerUnit) engine \(engine ?? "any")")
             loadingError = library.loadError ?? "No puzzles available for this combination"
+            // Clear the board so the error replaces it rather than sitting
+            // behind a stale grid left mounted for the sweep.
+            puzzle = nil
             isLoading = false
         }
     }
@@ -1940,6 +1973,8 @@ struct GameGridView: View {
     let regionColors: [Int: Color]
     let singleTapMode: Bool
     let hintCell: GridPosition?
+    /// `.collapsed` while the new-puzzle sweep has the cells scaled away.
+    let sweepPhase: NewPuzzleCellPhase.Phase
     let onCellToggle: () -> Void
     let onSaveUndo: () -> Void
     /// Rebuilds the automatic crosses after the stars change.
@@ -1971,24 +2006,49 @@ struct GameGridView: View {
                                     isConflict: conflictCells.contains(position),
                                     showConflicts: showConflicts,
                                     enhancedContrast: enhancedContrast,
-                                    isHinted: hintCell == position
+                                    isHinted: hintCell == position,
+                                    regionEdges: RegionEdges.at(row: row, column: column, in: puzzle)
                                 ) {
                                     toggleCell(position: position)
                                 }
+                                // The new-puzzle sweep. Out is a plain ease-in;
+                                // back is a spring, whose overshoot gives the
+                                // bounce without a keyframe. Both are delayed
+                                // along the diagonal so the change sweeps.
+                                .newPuzzlePhase(sweepPhase)
+                                .animation(
+                                    sweepPhase == .collapsed
+                                        ? .easeIn(duration: NewPuzzleAnimation.outDuration)
+                                            .delay(NewPuzzleAnimation.delay(row: row, column: column, size: puzzle.size))
+                                        : .spring(response: NewPuzzleAnimation.inDuration, dampingFraction: 0.55)
+                                            .delay(NewPuzzleAnimation.delay(row: row, column: column, size: puzzle.size)),
+                                    value: sweepPhase
+                                )
                             }
                         }
                     }
                 }
                 .frame(width: gridWidth, height: gridWidth)
-                
-                // Draw thick region borders on top
-                RegionBordersOverlay(puzzle: puzzle, cellSize: cellSize, enhanced: enhancedContrast)
-                    .frame(width: gridWidth, height: gridWidth)
-                    .allowsHitTesting(false) // Allow touches to pass through to cells below
             }
-            .background(AppColors.gridBackground(colorScheme))
+            // The grid panel is a translucent wash over the page gradient, so
+            // with every cell scaled away it reads as a visible square of a
+            // slightly different shade. Fade it — and its shadow, which outlines
+            // the same square — out with the cells, and back as they return.
+            .background(AppColors.gridBackground(colorScheme).opacity(sweepPhase == .collapsed ? 0 : 1))
             .clipShape(Rectangle())
-            .shadow(color: Color.black.opacity(0.1), radius: 10, x: 0, y: 5)
+            .shadow(
+                color: Color.black.opacity(sweepPhase == .collapsed ? 0 : 0.1),
+                radius: 10, x: 0, y: 5
+            )
+            // Lead the cells out and trail them back in, so the panel is never
+            // the last thing on screen or the first thing to reappear.
+            .animation(
+                sweepPhase == .collapsed
+                    ? .easeOut(duration: NewPuzzleAnimation.outDuration)
+                    : .easeIn(duration: NewPuzzleAnimation.inDuration)
+                        .delay(NewPuzzleAnimation.outDuration),
+                value: sweepPhase
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .aspectRatio(1, contentMode: .fit)
@@ -2035,70 +2095,6 @@ struct GameGridView: View {
     }
 }
 
-struct RegionBordersOverlay: View {
-    let puzzle: StarBattlePuzzle
-    let cellSize: CGFloat
-    let enhanced: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Canvas { context, size in
-            let borderColor = AppColors.regionBorder(colorScheme, enhanced: enhanced)
-            let borderWidth = AppColors.regionBorderWidth(colorScheme, enhanced: enhanced)
-            
-            // Draw horizontal borders
-            for row in 0..<puzzle.size {
-                for col in 0..<puzzle.size {
-                    let currentRegion = puzzle.regionAt(row: row, column: col)
-                    
-                    // Check top border
-                    if row == 0 || puzzle.regionAt(row: row - 1, column: col) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x + cellSize, y: y))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check bottom border
-                    if row == puzzle.size - 1 || puzzle.regionAt(row: row + 1, column: col) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row + 1) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x + cellSize, y: y))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check left border
-                    if col == 0 || puzzle.regionAt(row: row, column: col - 1) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x, y: y + cellSize))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check right border
-                    if col == puzzle.size - 1 || puzzle.regionAt(row: row, column: col + 1) != currentRegion {
-                        let x = CGFloat(col + 1) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x, y: y + cellSize))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                }
-            }
-        }
-    }
-}
 
 struct GameCellView: View {
     let position: GridPosition
@@ -2111,6 +2107,10 @@ struct GameCellView: View {
     let showConflicts: Bool
     let enhancedContrast: Bool
     var isHinted: Bool = false
+    /// Which of this cell's own edges sit on a region boundary. Drawn by the
+    /// cell rather than by an overlay so the borders scale and rotate with it
+    /// during the new-puzzle sweep.
+    var regionEdges: RegionEdges = []
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     
@@ -2140,6 +2140,23 @@ struct GameCellView: View {
                 Rectangle()
                     .stroke(AppColors.cellMinorLine(colorScheme), lineWidth: 1)
                     .frame(width: cellSize, height: cellSize)
+
+                // Thick region outline, on the cell's own edges so it travels
+                // with the square during the new-puzzle sweep.
+                if !regionEdges.isEmpty {
+                    RegionEdgeShape(
+                        edges: regionEdges,
+                        lineWidth: AppColors.regionBorderWidth(colorScheme, enhanced: enhancedContrast)
+                    )
+                    .stroke(
+                        AppColors.regionBorder(colorScheme, enhanced: enhancedContrast),
+                        style: StrokeStyle(
+                            lineWidth: AppColors.regionBorderWidth(colorScheme, enhanced: enhancedContrast),
+                            lineCap: .square
+                        )
+                    )
+                    .frame(width: cellSize, height: cellSize)
+                }
 
                 // Hint highlight — brief flash on the cell a hint just placed
                 if isHinted {
