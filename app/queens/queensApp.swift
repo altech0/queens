@@ -11,8 +11,6 @@ import UIKit
 @main
 struct queensApp: App {
     @State private var settings    = AppSettings()
-    @State private var puzzleCache = PuzzleCache()
-    @State private var authManager = AuthManager()
     @State private var catalogueStore = PuzzleCatalogueStore()
 
     init() {
@@ -24,14 +22,9 @@ struct queensApp: App {
         WindowGroup {
             ContentView()
                 .environment(settings)
-                .environment(puzzleCache)
-                .environment(authManager)
                 .environment(catalogueStore)
                 .preferredColorScheme(settings.darkMode ? .dark : .light)
                 .onOpenURL { url in handleDeepLink(url) }
-                .onReceive(NotificationCenter.default.publisher(for: .authenticationExpired)) { _ in
-                    Task { await authManager.register() }
-                }
         }
     }
 
@@ -78,6 +71,5 @@ func crossfadeColorScheme(duration: TimeInterval = 0.4, action: @escaping () -> 
 
 extension Notification.Name {
     static let openPuzzle = Notification.Name("openPuzzle")
-    static let authenticationExpired = Notification.Name("authenticationExpired")
 }
 

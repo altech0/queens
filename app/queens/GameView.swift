@@ -39,12 +39,16 @@ enum CellState: Equatable {
 struct GameView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettings.self) private var settings
-    @Environment(PuzzleCache.self) private var cache
     @Environment(PuzzleCatalogueStore.self) private var catalogueStore
+
+    /// The bundled puzzle library — the app's only source of puzzles.
+    private var library: BundledPuzzles { .shared }
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
     
     @State private var puzzle: StarBattlePuzzle?
+    /// Drives the new-puzzle board sweep; `.collapsed` while cells are away.
+    @State private var sweepPhase: NewPuzzleCellPhase.Phase = .settled
     @State private var cellStates: [GridPosition: CellState] = [:]
     @State private var isLoading = true
     @State private var loadingError: String?
@@ -74,8 +78,6 @@ struct GameView: View {
     @State private var regionColors: [Int: Color] = [:]
     
     // Save to cache support
-    @State private var showSaveMessage = false
-    @State private var saveMessage = ""
     
     // Completion hint support
     @State private var showCompletionHint = false
@@ -139,9 +141,9 @@ struct GameView: View {
     // iPad sidebar position
     @State private var sidebarOnLeft = false
     
-    // Offline mode support
+    /// Set when opened on a specific board (a shared code) rather than a random
+    /// one, which also suppresses the "New Puzzle" action.
     private let providedPuzzle: StarBattlePuzzle?
-    private let puzzleID: String?
     @State private var deepLinkCode: String?
 
     // Puzzle generation parameters
@@ -156,7 +158,6 @@ struct GameView: View {
     /// Initialize GameView for online mode (fetches puzzle from API)
     init() {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = nil
         self.puzzleSize = 6
         self.starsPerUnit = 1
@@ -168,7 +169,6 @@ struct GameView: View {
     /// Initialize GameView with custom puzzle parameters
     init(puzzleSize: Int, starsPerUnit: Int, difficulties: Set<String> = [], engine: String? = nil) {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = nil
         self.puzzleSize = puzzleSize
         self.starsPerUnit = starsPerUnit
@@ -178,9 +178,8 @@ struct GameView: View {
     }
 
     /// Initialize GameView for offline/specific puzzle mode (uses provided puzzle)
-    init(puzzle: StarBattlePuzzle, puzzleID: String, onDismiss: (() -> Void)? = nil) {
+    init(puzzle: StarBattlePuzzle, onDismiss: (() -> Void)? = nil) {
         self.providedPuzzle = puzzle
-        self.puzzleID = puzzleID
         self.deepLinkCode = nil
         self.puzzleSize = puzzle.size
         self.starsPerUnit = puzzle.starsPerRegion
@@ -192,7 +191,6 @@ struct GameView: View {
     /// Initialize GameView for deep link (fetches puzzle by code, shows loading inline)
     init(deepLinkCode: String) {
         self.providedPuzzle = nil
-        self.puzzleID = nil
         self.deepLinkCode = deepLinkCode
         self.puzzleSize = 6
         self.starsPerUnit = 1
@@ -267,26 +265,6 @@ struct GameView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .overlay(alignment: .top) {
-            // Save message toast
-            if showSaveMessage {
-                VStack {
-                    Text(saveMessage)
-                        .font(.system(size: 15, weight: .medium, design: .rounded))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(AppColors.primary(colorScheme))
-                                .shadow(color: Color.black.opacity(0.2), radius: 8, x: 0, y: 4)
-                        )
-                        .padding(.top, 60)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showSaveMessage)
-            }
-        }
         .overlay(alignment: .top) {
             // Progress toast — shown when check is tapped and everything so far is correct
             if showProgressToast {
@@ -410,6 +388,7 @@ struct GameView: View {
                 regionColors: regionColors,
                 singleTapMode: settings.singleTapMode,
                 hintCell: hintCell,
+                sweepPhase: sweepPhase,
                 onCellToggle: {
                     autoCheckSolution()
                 },
@@ -546,27 +525,6 @@ struct GameView: View {
                         
                         VStack(spacing: 10) {
                             Button(action: {
-                                savePuzzleToCache()
-                            }) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "plus.circle.fill")
-                                        .font(.system(size: 18))
-                                    Text("Save to Cache")
-                                        .font(.system(size: 16, weight: .medium, design: .rounded))
-                                    Spacer()
-                                }
-                                .foregroundColor(AppColors.primary(colorScheme))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .fill(AppColors.surface(colorScheme))
-                                )
-                            }
-                            .disabled(isCompleted)
-                            .opacity(isCompleted ? 0.4 : 1.0)
-
-                            Button(action: {
                                 checkSolution()
                             }) {
                                 HStack(spacing: 8) {
@@ -600,11 +558,10 @@ struct GameView: View {
                         
                         VStack(spacing: 10) {
                             // New Puzzle Button - Only show for online mode
-                            if puzzleID == nil {
+                            if providedPuzzle == nil {
                                 Button(action: {
                                     Task {
-                                        await loadPuzzle()
-                                        resetGame()
+                                        await loadPuzzleAnimated()
                                     }
                                 }) {
                                     HStack(spacing: 8) {
@@ -896,6 +853,7 @@ struct GameView: View {
                     regionColors: regionColors,
                     singleTapMode: settings.singleTapMode,
                 hintCell: hintCell,
+                sweepPhase: sweepPhase,
                     onCellToggle: {
                         // Auto-check solution after each move
                         autoCheckSolution()
@@ -956,11 +914,10 @@ struct GameView: View {
             // Action buttons section
             VStack(spacing: 12) {
                 // New Puzzle Button (primary action) - Only show for online mode
-                if puzzleID == nil {
+                if providedPuzzle == nil {
                     Button(action: {
                         Task {
-                            await loadPuzzle()
-                            resetGame()
+                            await loadPuzzleAnimated()
                         }
                     }) {
                         Text("New Puzzle")
@@ -1074,13 +1031,6 @@ struct GameView: View {
                     .disabled(isCompleted)
                     .opacity(isCompleted ? 0.4 : 1.0)
                     Divider().padding(.horizontal, 12)
-                    menuRow(icon: "plus", label: "Save Offline") {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { menuOpen = false }
-                        savePuzzleToCache()
-                    }
-                    .disabled(isCompleted)
-                    .opacity(isCompleted ? 0.4 : 1.0)
-                    Divider().padding(.horizontal, 12)
                     menuRow(icon: "square.and.arrow.up", label: "Share") {
                         withAnimation(.spring(response: 0.28, dampingFraction: 0.72)) { menuOpen = false }
                         let text = generatePuzzleShareText(puzzle: puzzle)
@@ -1113,11 +1063,39 @@ struct GameView: View {
         }
     }
 
+    /// "New Puzzle" with the board sweep: the current cells collapse, the new
+    /// puzzle is swapped in while they are scaled to nothing, then they spring
+    /// back in the new colours.
+    ///
+    /// The puzzle is picked from the bundle synchronously, so unlike the old
+    /// fetch there is no spinner to cover — the animation *is* the transition,
+    /// and the board must stay mounted throughout for the cells to animate.
+    private func loadPuzzleAnimated() async {
+        guard puzzle != nil else {
+            // Nothing on screen yet (first load), so there is nothing to sweep.
+            await loadPuzzle()
+            resetGame()
+            return
+        }
+
+        let size = puzzle?.size ?? 8
+        sweepPhase = .collapsed
+        // Let the last cell on the diagonal finish collapsing before swapping,
+        // so no cell changes colour while it is still visible.
+        let lastOut = NewPuzzleAnimation.delay(row: size - 1, column: size - 1, size: size)
+            + NewPuzzleAnimation.outDuration
+        try? await Task.sleep(for: .seconds(lastOut))
+
+        await loadPuzzle()
+        resetGame()
+
+        sweepPhase = .settled
+    }
+
     private func loadPuzzle() async {
         logger.info("🎮 GameView: Starting puzzle load")
         isLoading = true
         loadingError = nil
-        puzzle = nil
         stopTimer()
         
         // If we have a provided puzzle (offline mode), use it directly
@@ -1130,72 +1108,53 @@ struct GameView: View {
             return
         }
 
-        // If we have a deep link code, fetch that specific puzzle
+        // A deep-linked code resolves against the bundled library, so a shared
+        // link opens the same board on every install of this build.
         if let code = deepLinkCode {
             deepLinkCode = nil
-            logger.info("🎮 GameView: Fetching deep link puzzle \(code)")
-            do {
-                let loadedPuzzle = try await PuzzleFetcher.fetchPuzzleByCode(code)
-                self.puzzle = loadedPuzzle
-                regionColors = RegionColorPalette.assignColors(for: loadedPuzzle, enhancedContrast: settings.enhancedContrastMode, scheme: colorScheme)
-                isLoading = false
-                startTimer()
-            } catch {
+            logger.info("🎮 GameView: Opening deep link puzzle \(code)")
+            if let loadedPuzzle = library.puzzle(code: code) {
+                show(loadedPuzzle)
+            } else {
                 loadingError = "Couldn't find puzzle #\(code)"
                 isLoading = false
             }
             return
         }
 
-        // Otherwise, fetch from API (online mode)
-        do {
-            logger.debug("🎮 GameView: Calling PuzzleFetcher...")
-            // Pass the current puzzle's code so "New Game" does not hand back the
-            // board just played, which a small pool otherwise does often.
-            let loadedPuzzle = try await PuzzleFetcher.fetchPuzzle(size: puzzleSize, starsPerUnit: starsPerUnit, difficulties: difficulties, engine: engine, avoidCode: puzzle?.code)
-            
-            logger.info("🎮 GameView: Puzzle loaded successfully")
-            self.puzzle = loadedPuzzle
-            // Generate and cache region colors
-            regionColors = RegionColorPalette.assignColors(for: loadedPuzzle, enhancedContrast: settings.enhancedContrastMode, scheme: colorScheme)
+        // Otherwise pick one from the bundle. `randomPuzzle` prefers boards not
+        // played yet, which also covers what `avoidCode` used to: the puzzle
+        // just finished is in the played set, so it will not come straight back.
+        if let loadedPuzzle = library.randomPuzzle(
+            engine: engine,
+            size: puzzleSize,
+            stars: starsPerUnit,
+            difficulties: difficulties
+        ) {
+            logger.info("🎮 GameView: Puzzle \(loadedPuzzle.code ?? "?") loaded from bundle")
+            show(loadedPuzzle)
+        } else {
+            // Only reachable if the bundle is missing or damaged, since the
+            // pickers are built from the same library.
+            logger.error("🎮 GameView: No bundled puzzle for size \(puzzleSize) stars \(starsPerUnit) engine \(engine ?? "any")")
+            loadingError = library.loadError ?? "No puzzles available for this combination"
+            // Clear the board so the error replaces it rather than sitting
+            // behind a stale grid left mounted for the sweep.
+            puzzle = nil
             isLoading = false
-            startTimer()
-            
-        } catch PuzzleFetchError.unauthenticated {
-            logger.info("🎮 GameView: Unauthenticated — waiting for re-registration then retrying")
-            try? await Task.sleep(for: .seconds(2))
-            await loadPuzzle()
-            return
+        }
+    }
 
-        } catch let error as PuzzleFetchError {
-            logger.error("🎮 GameView: PuzzleFetchError - \(error.localizedDescription)")
-            loadingError = error.errorDescription ?? "Unknown error"
-            
-        } catch let error as Configuration.Error {
-            logger.error("🎮 GameView: Configuration error - \(String(describing: error))")
-            
-            switch error {
-            case .missingKey:
-                loadingError = "Configuration error: Missing API key in Config.plist"
-            case .invalidValue:
-                loadingError = "Configuration error: Invalid value in Config.plist"
-            case .configFileNotFound:
-                loadingError = "Configuration error: Config.plist not found. Please add it to your project."
-            case .configFileInvalid:
-                loadingError = "Configuration error: Config.plist is invalid or corrupted"
-            }
-            
-        } catch {
-            logger.error("🎮 GameView: Unexpected error - \(error.localizedDescription)")
-            loadingError = "Sorry, can't fetch a puzzle right now"
-        }
-        
-        // Always set isLoading to false when we have an error
-        if loadingError != nil {
-            isLoading = false
-        }
-        
-        logger.info("🎮 GameView: Load puzzle completed with status: \(self.puzzle != nil ? "success" : "failed")")
+    /// Shared tail of both load paths: adopt the puzzle and start playing.
+    private func show(_ loadedPuzzle: StarBattlePuzzle) {
+        puzzle = loadedPuzzle
+        regionColors = RegionColorPalette.assignColors(
+            for: loadedPuzzle,
+            enhancedContrast: settings.enhancedContrastMode,
+            scheme: colorScheme
+        )
+        isLoading = false
+        startTimer()
     }
     
     private func resetGame() {
@@ -1551,53 +1510,6 @@ struct GameView: View {
         return "Try puzzle #\(code) on Queens! https://queens.knittedmice.com/puzzle?code=\(code)"
     }
     
-    /// Save puzzle completion stats to cache (for offline puzzles)
-    private func savePuzzleCompletion() {
-        guard let puzzleID = puzzleID else {
-            // This is an online puzzle, no need to save stats
-            return
-        }
-        
-        logger.info("📊 Puzzle \(puzzleID) completed in \(completionTime)s")
-        
-        // Update cache directly
-        cache.updateCompletion(puzzleID: puzzleID, time: completionTime)
-    }
-    
-    private func savePuzzleToCache() {
-        guard let puzzle = puzzle else { return }
-        
-        // Check if puzzle is already in cache
-        if cache.contains(puzzle) {
-            saveMessage = "Puzzle already in cache"
-            logger.info("⚠️ Puzzle already in cache")
-        } else {
-            // Try to add puzzle to cache
-            let success = cache.add(puzzle)
-            
-            if success {
-                saveMessage = "Puzzle saved to cache"
-                logger.info("✅ Puzzle saved to cache successfully")
-            } else {
-                saveMessage = "Cache is full"
-                logger.warning("⚠️ Failed to save puzzle (cache full)")
-            }
-        }
-        
-        // Show the message
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-            showSaveMessage = true
-        }
-        
-        // Hide the message after 2 seconds
-        Task {
-            try? await Task.sleep(for: .seconds(2))
-            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                showSaveMessage = false
-            }
-        }
-    }
-    
     private func checkSolution() {
         guard let puzzle = puzzle, !isCompleted else { return }
         
@@ -1637,6 +1549,8 @@ struct GameView: View {
             completionTime = elapsedTime
             stopTimer()
             isCompleted = true
+            // Remember it so the next random pick offers something new.
+            BundledPuzzles.markPlayed(code: puzzle.code)
             // The burger is disabled once solved, so an open menu could not be
             // dismissed; close it. Any hint on screen is stale now too.
             menuOpen = false
@@ -1693,9 +1607,6 @@ struct GameView: View {
             menuOpen = false
             dismissHint()
 
-            // Update cache statistics if this was an offline puzzle
-            savePuzzleCompletion()
-            
             // Animate the completion
             Task {
                 // Show "Congratulations!" popping up
@@ -2062,6 +1973,8 @@ struct GameGridView: View {
     let regionColors: [Int: Color]
     let singleTapMode: Bool
     let hintCell: GridPosition?
+    /// `.collapsed` while the new-puzzle sweep has the cells scaled away.
+    let sweepPhase: NewPuzzleCellPhase.Phase
     let onCellToggle: () -> Void
     let onSaveUndo: () -> Void
     /// Rebuilds the automatic crosses after the stars change.
@@ -2093,24 +2006,49 @@ struct GameGridView: View {
                                     isConflict: conflictCells.contains(position),
                                     showConflicts: showConflicts,
                                     enhancedContrast: enhancedContrast,
-                                    isHinted: hintCell == position
+                                    isHinted: hintCell == position,
+                                    regionEdges: RegionEdges.at(row: row, column: column, in: puzzle)
                                 ) {
                                     toggleCell(position: position)
                                 }
+                                // The new-puzzle sweep. Out is a plain ease-in;
+                                // back is a spring, whose overshoot gives the
+                                // bounce without a keyframe. Both are delayed
+                                // along the diagonal so the change sweeps.
+                                .newPuzzlePhase(sweepPhase)
+                                .animation(
+                                    sweepPhase == .collapsed
+                                        ? .easeIn(duration: NewPuzzleAnimation.outDuration)
+                                            .delay(NewPuzzleAnimation.delay(row: row, column: column, size: puzzle.size))
+                                        : .spring(response: NewPuzzleAnimation.inDuration, dampingFraction: 0.55)
+                                            .delay(NewPuzzleAnimation.delay(row: row, column: column, size: puzzle.size)),
+                                    value: sweepPhase
+                                )
                             }
                         }
                     }
                 }
                 .frame(width: gridWidth, height: gridWidth)
-                
-                // Draw thick region borders on top
-                RegionBordersOverlay(puzzle: puzzle, cellSize: cellSize, enhanced: enhancedContrast)
-                    .frame(width: gridWidth, height: gridWidth)
-                    .allowsHitTesting(false) // Allow touches to pass through to cells below
             }
-            .background(AppColors.gridBackground(colorScheme))
+            // The grid panel is a translucent wash over the page gradient, so
+            // with every cell scaled away it reads as a visible square of a
+            // slightly different shade. Fade it — and its shadow, which outlines
+            // the same square — out with the cells, and back as they return.
+            .background(AppColors.gridBackground(colorScheme).opacity(sweepPhase == .collapsed ? 0 : 1))
             .clipShape(Rectangle())
-            .shadow(color: Color.black.opacity(0.1), radius: 10, x: 0, y: 5)
+            .shadow(
+                color: Color.black.opacity(sweepPhase == .collapsed ? 0 : 0.1),
+                radius: 10, x: 0, y: 5
+            )
+            // Lead the cells out and trail them back in, so the panel is never
+            // the last thing on screen or the first thing to reappear.
+            .animation(
+                sweepPhase == .collapsed
+                    ? .easeOut(duration: NewPuzzleAnimation.outDuration)
+                    : .easeIn(duration: NewPuzzleAnimation.inDuration)
+                        .delay(NewPuzzleAnimation.outDuration),
+                value: sweepPhase
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .aspectRatio(1, contentMode: .fit)
@@ -2157,70 +2095,6 @@ struct GameGridView: View {
     }
 }
 
-struct RegionBordersOverlay: View {
-    let puzzle: StarBattlePuzzle
-    let cellSize: CGFloat
-    let enhanced: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Canvas { context, size in
-            let borderColor = AppColors.regionBorder(colorScheme, enhanced: enhanced)
-            let borderWidth = AppColors.regionBorderWidth(colorScheme, enhanced: enhanced)
-            
-            // Draw horizontal borders
-            for row in 0..<puzzle.size {
-                for col in 0..<puzzle.size {
-                    let currentRegion = puzzle.regionAt(row: row, column: col)
-                    
-                    // Check top border
-                    if row == 0 || puzzle.regionAt(row: row - 1, column: col) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x + cellSize, y: y))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check bottom border
-                    if row == puzzle.size - 1 || puzzle.regionAt(row: row + 1, column: col) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row + 1) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x + cellSize, y: y))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check left border
-                    if col == 0 || puzzle.regionAt(row: row, column: col - 1) != currentRegion {
-                        let x = CGFloat(col) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x, y: y + cellSize))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                    
-                    // Check right border
-                    if col == puzzle.size - 1 || puzzle.regionAt(row: row, column: col + 1) != currentRegion {
-                        let x = CGFloat(col + 1) * cellSize
-                        let y = CGFloat(row) * cellSize
-                        let path = Path { p in
-                            p.move(to: CGPoint(x: x, y: y))
-                            p.addLine(to: CGPoint(x: x, y: y + cellSize))
-                        }
-                        context.stroke(path, with: .color(borderColor), lineWidth: borderWidth)
-                    }
-                }
-            }
-        }
-    }
-}
 
 struct GameCellView: View {
     let position: GridPosition
@@ -2233,6 +2107,10 @@ struct GameCellView: View {
     let showConflicts: Bool
     let enhancedContrast: Bool
     var isHinted: Bool = false
+    /// Which of this cell's own edges sit on a region boundary. Drawn by the
+    /// cell rather than by an overlay so the borders scale and rotate with it
+    /// during the new-puzzle sweep.
+    var regionEdges: RegionEdges = []
     let action: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     
@@ -2262,6 +2140,23 @@ struct GameCellView: View {
                 Rectangle()
                     .stroke(AppColors.cellMinorLine(colorScheme), lineWidth: 1)
                     .frame(width: cellSize, height: cellSize)
+
+                // Thick region outline, on the cell's own edges so it travels
+                // with the square during the new-puzzle sweep.
+                if !regionEdges.isEmpty {
+                    RegionEdgeShape(
+                        edges: regionEdges,
+                        lineWidth: AppColors.regionBorderWidth(colorScheme, enhanced: enhancedContrast)
+                    )
+                    .stroke(
+                        AppColors.regionBorder(colorScheme, enhanced: enhancedContrast),
+                        style: StrokeStyle(
+                            lineWidth: AppColors.regionBorderWidth(colorScheme, enhanced: enhancedContrast),
+                            lineCap: .square
+                        )
+                    )
+                    .frame(width: cellSize, height: cellSize)
+                }
 
                 // Hint highlight — brief flash on the cell a hint just placed
                 if isHinted {
